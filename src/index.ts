@@ -4,8 +4,13 @@ import { resolveSkill } from "./skill-resolver.js";
 import { parseInput } from "./input-parser.js";
 import { executeCommand, stripAnsi } from "./tools.js";
 import { buildInjection } from "./injection.js";
-import { buildSystemPrompt, runTurn } from "./conversation.js";
+import { buildSystemPrompt, runTurn, type ToolEvent } from "./conversation.js";
 import { createTerminal, colors, createAnsiResolver } from "./terminal.js";
+
+const FORMAT_REMINDER =
+  "\n\n[FORMAT REMINDER: Use \\x1b ANSI escape codes for ALL formatting. " +
+  "NEVER use markdown — no ``` fences, no # headers, no **bold**, no `backticks`. " +
+  "Use \\x1b[1;36m for headers, \\x1b[1;32m for commands, \\x1b[35m for annotations.]";
 
 async function main() {
   const skillName = process.argv[2];
@@ -54,6 +59,43 @@ async function main() {
     return { behavior: "deny" as const, message: "User denied permission" };
   };
 
+  const onToolEvent = (event: ToolEvent) => {
+    if (event.type === "tool_use") {
+      let detail: string;
+      switch (event.toolName) {
+        case "Bash":
+          detail = String(event.input.command || "");
+          break;
+        case "Write":
+        case "Edit":
+        case "Read":
+          detail = String(event.input.file_path || "");
+          break;
+        case "Glob":
+          detail = String(event.input.pattern || "");
+          break;
+        case "Grep":
+          detail = String(event.input.pattern || "");
+          break;
+        default:
+          detail = "";
+      }
+      terminal.writeLine(
+        `\n${colors.dim("⚙")} ${colors.dim(event.toolName + ":")} ${colors.cyan(detail)}`
+      );
+    } else if (event.type === "tool_result" && event.output) {
+      const lines = event.output.split("\n").filter((l) => l.trim());
+      if (lines.length > 0) {
+        const preview = lines.slice(0, 5).join("\n");
+        const more =
+          lines.length > 5
+            ? `\n${colors.dim(`  ... (${lines.length - 5} more lines)`)}`
+            : "";
+        terminal.writeLine(colors.dim(preview) + more);
+      }
+    }
+  };
+
   const sessionOpts = { systemPrompt, cwd, onToolApproval };
 
   console.log(colors.bold("\nStarting interactive learning session...\n"));
@@ -66,7 +108,8 @@ async function main() {
   let sessionId = await runTurn(
     "I'm ready to start learning. Please introduce the available scenarios and ask which one I'd like to try.",
     sessionOpts,
-    (text) => terminal.write(ansi.push(text))
+    (text) => terminal.write(ansi.push(text)),
+    onToolEvent
   );
   terminal.write(ansi.flush());
   terminal.writeLine("");
@@ -92,16 +135,17 @@ async function main() {
         { command: parsed.content },
         cleanOutput
       );
-      message = `I ran \`${parsed.content}\`:\n\`\`\`\n${cleanOutput}\n\`\`\`\n\n${injection}`;
+      message = `I ran \`${parsed.content}\`:\n\`\`\`\n${cleanOutput}\n\`\`\`\n\n${injection}${FORMAT_REMINDER}`;
     } else {
-      message = parsed.content;
+      message = parsed.content + FORMAT_REMINDER;
     }
 
     const turnAnsi = createAnsiResolver();
     const newId = await runTurn(
       message,
       { ...sessionOpts, resume: sessionId },
-      (text) => terminal.write(turnAnsi.push(text))
+      (text) => terminal.write(turnAnsi.push(text)),
+      onToolEvent
     );
     terminal.write(turnAnsi.flush());
     if (newId) sessionId = newId;

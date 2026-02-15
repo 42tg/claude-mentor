@@ -1,5 +1,9 @@
 import { describe, test, expect } from "bun:test";
-import { buildSystemPrompt, processMessages } from "../src/conversation.js";
+import {
+  buildSystemPrompt,
+  processMessages,
+  type ToolEvent,
+} from "../src/conversation.js";
 
 describe("buildSystemPrompt", () => {
   test("includes skill content in output", () => {
@@ -67,13 +71,13 @@ describe("processMessages", () => {
     expect(streamed).toEqual(["Welcome!"]);
   });
 
-  test("ignores non-text content blocks in assistant messages", async () => {
+  test("detects tool_use blocks in non-streaming assistant messages", async () => {
     async function* mockMessages() {
       yield {
         type: "assistant",
         message: {
           content: [
-            { type: "tool_use", name: "Bash", input: {} },
+            { type: "tool_use", name: "Bash", input: { command: "echo hi" } },
             { type: "text", text: "Done." },
           ],
         },
@@ -81,8 +85,16 @@ describe("processMessages", () => {
     }
 
     const streamed: string[] = [];
-    await processMessages(mockMessages(), (text) => streamed.push(text));
+    const toolEvents: ToolEvent[] = [];
+    await processMessages(
+      mockMessages(),
+      (text) => streamed.push(text),
+      (event) => toolEvents.push(event)
+    );
     expect(streamed).toEqual(["Done."]);
+    expect(toolEvents).toEqual([
+      { type: "tool_use", toolName: "Bash", input: { command: "echo hi" } },
+    ]);
   });
 
   test("ignores non-text-delta stream events", async () => {
@@ -122,6 +134,55 @@ describe("processMessages", () => {
     await processMessages(mockMessages(), (text) => streamed.push(text));
     expect(streamed[0]).toContain("Error");
     expect(streamed[0]).toContain("Something went wrong");
+  });
+
+  test("detects tool_use from stream events", async () => {
+    async function* mockMessages() {
+      yield {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          delta: { type: "text_delta", text: "Let me run that." },
+        },
+      };
+      yield {
+        type: "stream_event",
+        event: {
+          type: "content_block_start",
+          content_block: { type: "tool_use", name: "Bash" },
+        },
+      };
+      yield {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          delta: { type: "input_json_delta", partial_json: '{"command":' },
+        },
+      };
+      yield {
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          delta: { type: "input_json_delta", partial_json: '"ls -la"}' },
+        },
+      };
+      yield {
+        type: "stream_event",
+        event: { type: "content_block_stop" },
+      };
+    }
+
+    const streamed: string[] = [];
+    const toolEvents: ToolEvent[] = [];
+    await processMessages(
+      mockMessages(),
+      (text) => streamed.push(text),
+      (event) => toolEvents.push(event)
+    );
+    expect(streamed).toEqual(["Let me run that."]);
+    expect(toolEvents).toEqual([
+      { type: "tool_use", toolName: "Bash", input: { command: "ls -la" } },
+    ]);
   });
 
   test("captures session ID from system init message", async () => {

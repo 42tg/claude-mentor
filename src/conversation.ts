@@ -55,6 +55,10 @@ export function buildSystemPrompt(skillMarkdown: string): string {
   ].join("\n");
 }
 
+export type ToolEvent =
+  | { type: "tool_use"; toolName: string; input: Record<string, unknown> }
+  | { type: "tool_result"; toolName: string; output: string };
+
 export type PermissionHandler = (
   toolName: string,
   input: Record<string, unknown>
@@ -73,10 +77,15 @@ export interface SessionOptions {
  */
 export async function processMessages(
   messages: AsyncIterable<any>,
-  onText: (text: string) => void
+  onText: (text: string) => void,
+  onToolEvent?: (event: ToolEvent) => void
 ): Promise<string | undefined> {
   let sessionId: string | undefined;
   let hasPartialMessages = false;
+
+  // Track tool_use blocks during streaming
+  let pendingToolName: string | undefined;
+  let pendingToolInput = "";
 
   for await (const msg of messages) {
     if (msg.type === "system" && "session_id" in msg) {
@@ -92,10 +101,47 @@ export async function processMessages(
       ) {
         onText(event.delta.text);
       }
+
+      // Detect tool_use start in stream
+      if (
+        event?.type === "content_block_start" &&
+        event.content_block?.type === "tool_use"
+      ) {
+        pendingToolName = event.content_block.name;
+        pendingToolInput = "";
+      }
+
+      // Accumulate tool input JSON
+      if (
+        event?.type === "content_block_delta" &&
+        event.delta?.type === "input_json_delta"
+      ) {
+        pendingToolInput += event.delta.partial_json;
+      }
+
+      // Emit tool_use event when the block completes
+      if (event?.type === "content_block_stop" && pendingToolName) {
+        let input: Record<string, unknown> = {};
+        try {
+          input = JSON.parse(pendingToolInput);
+        } catch {
+          // partial or malformed JSON
+        }
+        onToolEvent?.({ type: "tool_use", toolName: pendingToolName, input });
+        pendingToolName = undefined;
+        pendingToolInput = "";
+      }
     } else if (msg.type === "assistant" && !hasPartialMessages) {
       for (const block of msg.message.content) {
         if (block.type === "text") {
           onText(block.text);
+        }
+        if (block.type === "tool_use" && onToolEvent) {
+          onToolEvent({
+            type: "tool_use",
+            toolName: block.name,
+            input: block.input || {},
+          });
         }
       }
     } else if (
@@ -110,40 +156,83 @@ export async function processMessages(
   return sessionId;
 }
 
+/** Extract readable text from an SDK tool_response (may be string, content blocks, or {stdout,stderr} object). */
+function extractToolOutput(response: unknown): string {
+  if (typeof response === "string") return response;
+  if (response == null) return "";
+  if (Array.isArray(response)) {
+    return response
+      .filter((b: any) => b.type === "text")
+      .map((b: any) => b.text)
+      .join("\n");
+  }
+  if (typeof response === "object") {
+    const r = response as Record<string, unknown>;
+    // SDK Bash tool returns { stdout, stderr, ... }
+    if ("stdout" in r || "stderr" in r) {
+      const parts: string[] = [];
+      if (r.stdout) parts.push(String(r.stdout));
+      if (r.stderr) parts.push(String(r.stderr));
+      return parts.join("\n").trim();
+    }
+    if ("content" in r) return extractToolOutput(r.content);
+    if ("text" in r) return String(r.text);
+  }
+  try {
+    return JSON.stringify(response, null, 2);
+  } catch {
+    return "";
+  }
+}
+
 // Tools that are always safe — no approval needed
 const AUTO_APPROVED = new Set(["Read", "Glob", "Grep", "Write", "Edit"]);
 
-function buildHooks(onToolApproval?: PermissionHandler) {
+function buildHooks(
+  onToolApproval?: PermissionHandler,
+  onToolEvent?: (event: ToolEvent) => void
+) {
   const hooks: Record<string, any[]> = {
     PostToolUse: [
       {
         matcher: "Bash",
         hooks: [
-          async (input: any) => ({
-            hookSpecificOutput: {
-              hookEventName: "PostToolUse" as const,
-              additionalContext: buildInjection(
-                "run_command",
-                { command: input.tool_input?.command },
-                String(input.tool_response || "")
-              ),
-            },
-          }),
+          async (input: any) => {
+            const output = extractToolOutput(input.tool_response);
+            onToolEvent?.({ type: "tool_result", toolName: "Bash", output });
+            return {
+              hookSpecificOutput: {
+                hookEventName: "PostToolUse" as const,
+                additionalContext: buildInjection(
+                  "run_command",
+                  { command: input.tool_input?.command },
+                  output
+                ),
+              },
+            };
+          },
         ],
       },
       {
         matcher: "Write|Edit",
         hooks: [
-          async (input: any) => ({
-            hookSpecificOutput: {
-              hookEventName: "PostToolUse" as const,
-              additionalContext: buildInjection(
-                "modify_file",
-                { path: input.tool_input?.file_path },
-                ""
-              ),
-            },
-          }),
+          async (input: any) => {
+            onToolEvent?.({
+              type: "tool_result",
+              toolName: String(input.tool_name || "Write"),
+              output: "",
+            });
+            return {
+              hookSpecificOutput: {
+                hookEventName: "PostToolUse" as const,
+                additionalContext: buildInjection(
+                  "modify_file",
+                  { path: input.tool_input?.file_path },
+                  ""
+                ),
+              },
+            };
+          },
         ],
       },
     ],
@@ -192,13 +281,14 @@ function buildHooks(onToolApproval?: PermissionHandler) {
 export async function runTurn(
   prompt: string,
   options: SessionOptions & { resume?: string },
-  onText: (text: string) => void
+  onText: (text: string) => void,
+  onToolEvent?: (event: ToolEvent) => void
 ): Promise<string | undefined> {
   const queryOptions: Record<string, unknown> = {
     model: "claude-sonnet-4-5-20250929",
     includePartialMessages: true,
     permissionMode: "acceptEdits",
-    hooks: buildHooks(options.onToolApproval),
+    hooks: buildHooks(options.onToolApproval, onToolEvent),
   };
 
   if (options.resume) {
@@ -218,6 +308,7 @@ export async function runTurn(
 
   return processMessages(
     query({ prompt, options: queryOptions as any }),
-    onText
+    onText,
+    onToolEvent
   );
 }
