@@ -11,13 +11,13 @@ describe("buildInjection", () => {
     expect(result).toStartWith("[TUTOR GUIDANCE");
   });
 
-  test("run_command injection includes show complete raw output directive", () => {
+  test("run_command injection tells model not to repeat output", () => {
     const result = buildInjection(
       "run_command",
       { command: "jj log" },
       "some output"
     );
-    expect(result).toContain("COMPLETE raw output");
+    expect(result).toContain("Do NOT repeat the raw output");
   });
 
   test("run_command injection includes annotate key lines directive", () => {

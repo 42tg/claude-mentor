@@ -2,6 +2,7 @@ import * as readline from "readline";
 
 export interface Terminal {
   prompt(): Promise<string>;
+  confirm(question: string): Promise<boolean>;
   write(text: string): void;
   writeLine(text: string): void;
   close(): void;
@@ -22,6 +23,47 @@ export const colors = {
   yellow: (s: string) => `${YELLOW}${s}${RESET}`,
 };
 
+/**
+ * Convert literal ANSI escape sequences (e.g. the text "\x1b[31m") into
+ * real escape characters that the terminal interprets as colors.
+ * LLMs output text tokens, not raw bytes, so this post-processing is needed.
+ */
+export function resolveAnsi(text: string): string {
+  return text.replace(/\\x1b\[/g, "\x1b[");
+}
+
+/**
+ * Stateful ANSI resolver for streaming. Buffers partial "\x1b[" sequences
+ * that may be split across token boundaries.
+ */
+export function createAnsiResolver() {
+  let pending = "";
+  const target = "\\x1b["; // the 5-char literal we're looking for
+
+  return {
+    push(chunk: string): string {
+      const raw = pending + chunk;
+      pending = "";
+
+      // Check if raw ends with a partial match of "\x1b[" (longest first)
+      for (let i = target.length - 1; i >= 1; i--) {
+        if (raw.endsWith(target.slice(0, i))) {
+          pending = target.slice(0, i);
+          return raw.slice(0, -i).replace(/\\x1b\[/g, "\x1b[");
+        }
+      }
+
+      return raw.replace(/\\x1b\[/g, "\x1b[");
+    },
+
+    flush(): string {
+      const rest = pending;
+      pending = "";
+      return rest;
+    },
+  };
+}
+
 export function createTerminal(): Terminal {
   const rl = readline.createInterface({
     input: process.stdin,
@@ -33,6 +75,14 @@ export function createTerminal(): Terminal {
       return new Promise((resolve) => {
         rl.question(`${GREEN}> ${RESET}`, (answer) => {
           resolve(answer);
+        });
+      });
+    },
+
+    confirm(question: string): Promise<boolean> {
+      return new Promise((resolve) => {
+        rl.question(question, (answer) => {
+          resolve(answer.trim().toLowerCase().startsWith("y"));
         });
       });
     },

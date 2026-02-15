@@ -9,10 +9,10 @@ export function buildInjection(
         `[TUTOR GUIDANCE — invisible to user]\n` +
         `The command \`${input.command}\` was executed. Here is the output.\n` +
         `Instructions:\n` +
-        `1. Show the COMPLETE raw output in a code block — never truncate or summarize\n` +
-        `2. Annotate key lines — quote specific lines from the output using > blockquotes, then explain what they mean\n` +
+        `1. Do NOT repeat the raw output — the user already saw it in their terminal\n` +
+        `2. Annotate key lines — reference specific lines from the output and use magenta-colored ↳ lines (\\x1b[35m↳ explanation\\x1b[0m) to explain what they mean\n` +
         `3. Explain the underlying concept briefly\n` +
-        `4. Show progress (e.g. "Step X complete!") and present the next step with the command to run\n` +
+        `4. Show progress with a bold green checkmark (\\x1b[1;32m✓ Step X complete!\\x1b[0m) and present the next step with the command to run\n` +
         `5. If this output indicates an error, help the user understand and fix it before moving on`
       );
 

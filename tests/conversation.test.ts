@@ -15,6 +15,7 @@ describe("buildSystemPrompt", () => {
 
   test("includes annotation instructions", () => {
     const result = buildSystemPrompt("# Skill");
+    expect(result).toContain("do NOT repeat the raw output");
     expect(result).toContain("annotate key lines");
   });
 
