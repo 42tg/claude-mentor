@@ -2,7 +2,7 @@
 import { readFileSync } from "fs";
 import { resolveSkill } from "./skill-resolver.js";
 import { parseInput } from "./input-parser.js";
-import { executeCommand } from "./tools.js";
+import { executeCommand, stripAnsi } from "./tools.js";
 import { buildInjection } from "./injection.js";
 import { buildSystemPrompt, runTurn } from "./conversation.js";
 import { createTerminal, colors } from "./terminal.js";
@@ -56,14 +56,15 @@ async function main() {
     let message: string;
     if (parsed.type === "command") {
       const result = executeCommand(parsed.content, cwd);
-      terminal.writeLine(`\n${result.output}\n`);
+      terminal.writeLine(`\n${result.output}\n`); // raw output with ANSI colors
 
+      const cleanOutput = stripAnsi(result.output); // plain text for Claude
       const injection = buildInjection(
         "run_command",
         { command: parsed.content },
-        result.output
+        cleanOutput
       );
-      message = `I ran \`${parsed.content}\`:\n\`\`\`\n${result.output}\n\`\`\`\n\n${injection}`;
+      message = `I ran \`${parsed.content}\`:\n\`\`\`\n${cleanOutput}\n\`\`\`\n\n${injection}`;
     } else {
       message = parsed.content;
     }
