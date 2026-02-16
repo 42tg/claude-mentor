@@ -48,7 +48,7 @@ Command Reference
 Essential Commands
 
 Repository Setup:
-- jj init --git-repo=.  — Initialize jj in existing git repo
+- jj git init --colocate  — Initialize jj in existing git repo
 - jj git init  — Create new repo with git backend
 
 Working with Changes:
@@ -143,9 +143,9 @@ Learning Objectives:
 Step 1: Initialize JJ
 
 Instruction:
-"Let's start by initializing jj in this repository. Since this is already a git repo, we'll use jj in 'colocated' mode where it works alongside git."
+"Let's start by initializing jj in this repository. Since this is already a git repo, we'll use the --colocate flag so jj works alongside git."
 
-Command: jj init --git-repo=.
+Command: jj git init --colocate
 
 Success Indicators:
 - Output contains "Initialized repo"
